@@ -1140,3 +1140,38 @@ see it.
 - Also covered: no row for any non-success status; an unknown severity is never echoed; a malformed
   record still renders the scan row; an expanded long answer causes no page overflow at 375px.
 - `node --check` passes.
+
+---
+
+# HALTED — `_report-failure.yml` NAS-ingest repoint: PR #53 defines no ingest (2026-12-08)
+
+**Task:** point `_report-failure.yml`'s "scan failed" POST at the NAS ingest, "using the same ingest
+URL and token secret names as PR #53, which already moves `_consensus-store.yml`".
+
+**The premise is wrong.** `refs/pull/53/head` is `cf89606`. Its only change is a
+`PRODUCTIZE_NOTES.md` halt note: "no threat-inspector ingest exists". It does not touch
+`_consensus-store.yml` or any workflow. It has no ingest URL, no token secret name, no header format
+and no payload shape to copy. PR #54 (`53368f9`) only pins action SHAs. No other remote branch moves
+the store path. On `main`, `_consensus-store.yml`, `_report-failure.yml` and `deploy-functions.yml` still
+target `storeScanResults` / `STORE_SCAN_RESULTS_URL` / `INGEST_TOKEN`.
+
+**No workflow or test was changed.** To repoint the reporter, this run would have to invent an ingest
+hostname and a secret/variable name. Neither is on the approved secret list. Both must be agreed
+fleet-wide, and the 2026-11-27 note says Bill names them. Under the guardrails, that means halting.
+
+**Still needed:** items 1–5 of the 2026-11-27 note (PR #53). In short:
+
+1. A deployed threat-inspector ingest on qnap-nas-01.
+2. A product DB and user, added to the nightly dump.
+3. A tunnel hostname for the ingest.
+4. The contract for failure records.
+5. The runner-side token secret name and URL variable name.
+
+Do `_consensus-store.yml` (the store path) first, then this reporter with the same names, as the
+task intended.
+
+**About the requested regression test:** this task scopes it to `storeScanResults`,
+`cloudfunctions.net` and `STORE_SCAN_RESULTS_URL`, with `deploy-functions.yml` excluded. That scope
+avoids the `ci.yml` emulator collision flagged on 2026-11-27. Today those strings appear only in
+`_consensus-store.yml`, `_report-failure.yml` and `deploy-functions.yml`, so the test is ready to add
+with the reporter change once the names exist.
