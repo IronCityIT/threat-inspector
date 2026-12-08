@@ -1,0 +1,56 @@
+# Vendored contract of record: the on.workflow_call block of
+#   IronCityIT/consensus-engine/.github/workflows/analyze.yml
+# Source commit (consensus-engine main): 0a293eebf21922e7c98b022e25508e6977ce7ff3
+# Copied verbatim (lines 18-67). Do not hand-edit: when the engine contract
+# changes, re-copy the block from the new commit and update the SHA above.
+# Read by tests/test_consensus_contract.py.
+on:
+  workflow_call:
+    inputs:
+      findings_json:
+        description: 'Base64 encoded JSON findings'
+        required: false
+        type: string
+        default: ''
+      product:
+        description: 'Product name'
+        type: string
+        default: 'generic'
+      client_id:
+        description: 'Client ID'
+        type: string
+        default: 'default'
+      scan_id:
+        description: 'Scan ID to update'
+        type: string
+        default: ''
+      api_url:
+        description: 'Ingest API URL (only used when post_to_api is true)'
+        type: string
+        default: 'https://api.ironcityit.com/ingest'
+      post_to_api:
+        description: >-
+          POST the consensus result to the legacy QNAP ingest API. Defaults to
+          false: the ICIT standard sink is storeScanResults -> Firestore, and
+          the caller stores the result itself from consensus_b64. The ingest API
+          is UPDATE-ONLY -- it 404s ("Scan <id> not found") for any scan that
+          was not created in QNAP first, which is every Firestore-path product.
+          Set true only for a caller that really does own a QNAP scan record.
+        type: boolean
+        default: false
+    outputs:
+      consensus_b64:
+        description: 'Base64-encoded consensus result JSON (empty if analysis failed)'
+        value: ${{ jobs.analyze.outputs.consensus_b64 }}
+    secrets:
+      # Optional on purpose. A missing key degrades AI enrichment (that provider
+      # is skipped and reported as an errored model); it does not fail the
+      # calling product's scan at the secrets gate.
+      GROQ_API_KEY:
+        required: false
+      OPENROUTER_API_KEY:
+        required: false
+      GEMINI_API_KEY:
+        required: false
+      IRONCITY_API_KEY:
+        required: false
