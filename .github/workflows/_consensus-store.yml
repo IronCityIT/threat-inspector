@@ -83,8 +83,9 @@ jobs:
           echo "findings_json=$(base64 -w0 "$FILE")" >> "$GITHUB_OUTPUT"
 
   # AI analysis is the single source of truth — delegated to the shared engine,
-  # never re-implemented here. Input/secret contract VERIFIED against
-  # IronCityIT/consensus-engine/.github/workflows/analyze.yml@main.
+  # never re-implemented here. The with:/secrets: keys below are checked
+  # against a vendored copy of the engine's workflow_call contract by
+  # tests/test_consensus_contract.py (fixture carries the engine commit SHA).
   analyze:
     name: AI Consensus Analysis
     needs: prep
@@ -96,9 +97,14 @@ jobs:
       scan_id: ${{ inputs.scan_id }}
     # post_to_api is left at the engine's default (false): the result comes back
     # as the consensus_b64 output and is stored below, on the Firestore path.
-    # Engine keys (GROQ/OPENROUTER/GEMINI) are optional on its side and come via
-    # the org-level secret inheritance chain.
-    secrets: inherit
+    # Only the provider keys the engine declares, by name. Each is optional on
+    # the engine side (a missing key skips that provider). The engine's
+    # IRONCITY_API_KEY is deliberately not passed: it is only used when
+    # post_to_api is true, and it is not an approved org secret for products.
+    secrets:
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
   store:
     name: Store Results
