@@ -1140,3 +1140,63 @@ see it.
 - Also covered: no row for any non-success status; an unknown severity is never echoed; a malformed
   record still renders the scan row; an expanded long answer causes no page overflow at 375px.
 - `node --check` passes.
+
+---
+
+# HALTED — NAS-ingest repoint of `_consensus-store.yml`: no agreed secret names (2026-12-10)
+
+**Task:** make the Store Results job POST `payload.json` to the product's NAS ingest, with the URL and
+the per-product token read **as secrets by name**. Copy the names already used by the Surge and DNS
+Guard NAS-ingest PRs. If those PRs disagree, or there is no convention, stop and record what was found.
+**Outcome:** stopped. Neither repo has a NAS-ingest PR, and the names proposed so far disagree. No
+workflow change was made and no test was added. Choosing a name here would be inventing it.
+
+**The failure is unchanged.** `gh run view 38276811980` (scheduled, `main`, 2026-10-12): Modular
+Scan, Prepare findings and AI Consensus Analysis pass. `Analyze & Store / Store Results / POST to
+storeScanResults` fails with `INGEST_TOKEN is not set — storeScanResults will reject this call`.
+
+## What exists, read 2026-12-10 from the remotes
+
+| Source | Ingest URL name | Ingest token name | State |
+|---|---|---|---|
+| Surge PRs #7–#10 (latest `43028fc`, 2026-12-09) | — | — | #7 (`f34272b`) is a halt note. #8–#10 still read `secrets.STORE_SCAN_RESULTS_URL`. #7 *proposes* `SURGE_INGEST_URL` as a **repo variable**. |
+| DNS Guard PRs #54–#58 and branch `productize/dnsguard-scan-ingest` | — | — | Every head still reads `secrets.STORE_SCAN_RESULTS_URL`. #54 (`3875bfa`) proposes `DNSGUARD_INGEST_URL` (secret *or* variable) + `DNSGUARD_INGEST_TOKEN`. #55 (`c4b7f30`) proposes `DNSGUARD_INGEST_URL` **variable** + bare `INGEST_TOKEN`. |
+| DEA PR #9 (`ce7aeff`, unmerged) | `vars.DYNAMIC_EXPERIENCE_ANALYZER_INGEST_URL` | `secrets.DYNAMIC_EXPERIENCE_ANALYZER_INGEST_TOKEN` | The only implementation anywhere, and it is unmerged. It says itself that it uses a *proposed* pattern because "no ingest contract has been published anywhere". |
+| ICIT-Infrastructure `ARCHITECTURE.md` | — | — | Shape only ("self-hosted ingest service"). Marked **TARGET — not built**. No names. |
+| This repo, PR #53 (`cf89606`, unmerged) | — | — | The same halt on 2026-11-27, still unresolved. Its tables on the ingest service, DB, dump entry and tunnel hostname still apply. |
+
+Where they disagree:
+1. **Kind of URL setting.** This task asks for a **secret**. Every proposal (Surge #7, DNS Guard #55,
+   DEA #9) uses a repo **variable**, and DNS Guard #54 leaves it open.
+2. **Token name.** It is product-prefixed in DEA #9, Surge #7 and DNS Guard #54, but bare
+   `INGEST_TOKEN` in DNS Guard #55. Bare `INGEST_TOKEN` is also the name of this repo's existing
+   Cloud Function token, so reusing it would mix the legacy and NAS credentials.
+3. **Approval.** No proposed name is on the CLAUDE.md approved-secret list, and none has been
+   confirmed by Bill.
+
+## What Bill needs to decide
+
+1. **The convention, once, fleet-wide.** A recommendation, **not** applied: follow DEA #9, using
+   `THREAT_INSPECTOR_INGEST_URL` and `THREAT_INSPECTOR_INGEST_TOKEN`. Also decide whether the URL is
+   a secret (as this task asks) or a variable (as every proposal has it). Record the decision in
+   ICIT-Infrastructure `ARCHITECTURE.md` so every product copies one source.
+2. **The ingest itself.** PR #53 lists what is needed: a deployed service on qnap-nas-01, a product DB
+   added to `icit-mariadb-dump.sh`, a tunnel hostname, and whether it accepts the existing
+   `payload.json` as-is. Until it exists, the repointed step would still fail closed, only with a
+   clearer message.
+
+## Ready to apply once the names are decided (change only the `store` job)
+
+- Rename `Build storeScanResults payload` → `Build ingest payload` and `POST to storeScanResults` →
+  `POST to ingest`. Read the ingest URL and token by name, and drop the `deploy-functions.yml` and
+  Secret Manager hints.
+- Keep `tools/build_store_payload.py`, the JSON validation gate, `umask 077` + `--header @file` +
+  `trap`, the fail-closed checks on the URL and token, and the HTTP-code `case`.
+- Add `tests/test_store_targets_nas_ingest.py`, scoped to `_consensus-store.yml` **only**, because
+  `ci.yml` legitimately runs the Functions emulator. It parses the file with PyYAML and asserts:
+  - no step references `storeScanResults`, `cloudfunctions.net` or `STORE_SCAN_RESULTS_URL`;
+  - the POST step reads both names;
+  - running that step's script with either value empty (fixtures `https://ingest.invalid/` /
+    `placeholder`) exits non-zero.
+- Leave `_report-failure.yml`, `deploy-functions.yml`, `functions/` and the consensus-engine call
+  alone. Those are separate tasks.
