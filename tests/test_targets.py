@@ -20,7 +20,11 @@ from targets import ALLOWED_SCHEMES, Target, TargetError, parse_targets, parse_t
         ("EXAMPLE.COM", "domain", "example.com"),
         ("myhost", "hostname", "myhost"),
         ("10.0.0.5", "ip", "10.0.0.5"),
+        ("2001:db8::1", "ip", "2001:db8::1"),
+        ("2001:DB8:0:0::1", "ip", "2001:db8::1"),
         ("https://app.example.com/x", "url", "https://app.example.com/x"),
+        ("https://app.example.com/a/b?q=1#f", "url", "https://app.example.com/a/b?q=1#f"),
+        ("http://[2001:db8::1]/path", "url", "http://[2001:db8::1]/path"),
         ("http://app.example.com", "url", "http://app.example.com"),
     ],
 )
@@ -33,6 +37,19 @@ def test_cidr_expands_to_host_addresses():
     got = parse_targets(["192.168.1.0/30"])
     assert [t.value for t in got] == ["192.168.1.1", "192.168.1.2"]
     assert {t.kind for t in got} == {"ip"}
+
+
+def test_ipv6_cidr_expands_to_host_addresses():
+    got = parse_targets(["2001:db8::/126"])
+    assert [t.value for t in got] == ["2001:db8::1", "2001:db8::2", "2001:db8::3"]
+    assert {t.kind for t in got} == {"ip"}
+
+
+def test_a_targets_file_with_every_shape_parses_as_inline_values_would(tmp_path):
+    lines = ["10.0.0.5", "2001:db8::1", "192.168.1.0/30", "example.com", "https://a.example.com/x"]
+    f = tmp_path / "targets.txt"
+    f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert parse_targets(files=[str(f)]) == parse_targets(lines)
 
 
 def test_single_host_cidr_still_yields_the_address():
@@ -368,10 +385,12 @@ def test_names_that_merely_contain_localhost_are_still_accepted(token, kind, val
 
 _MALFORMED_URLS = [
     "http://[bad",
+    "http://[::1",
     "https://[::1",
     "http://exa℀mple.com/",  # NFKC-normalises to a name containing "/"
 ]
 _BAD_PORT_URLS = [
+    "https://host:99999",
     "http://example.com:99999/",
     "http://example.com:abc/",
     "http://example.com:-1/",
@@ -411,6 +430,25 @@ def test_strict_form_raises_target_error_for_a_malformed_url(token):
 )
 def test_a_url_with_a_valid_port_is_still_accepted(token):
     assert parse_targets([token]) == [Target(raw=token, kind="url", value=token)]
+
+
+@pytest.mark.parametrize("token", ["http://", "https://", "HTTPS://", "https:", "http:"])
+def test_a_scheme_with_nothing_after_it_is_refused_with_a_reason(token):
+    report = parse_targets_report([token])
+    assert report.targets == []
+    assert len(report.errors) == 1
+    assert report.errors[0].startswith(repr(token))
+    with pytest.raises(TargetError):
+        parse_targets([token])
+
+
+@pytest.mark.parametrize("value", ["", "   ", ",", " , ,", "\t"])
+def test_an_empty_value_yields_no_target_and_no_error(value):
+    """Blank entries are skipped, so "a,,b" still scans a and b. A run left with
+    nothing to scan is refused by the CLI (see test_cli.py), not by the parser."""
+    report = parse_targets_report([value])
+    assert report.targets == []
+    assert report.errors == []
 
 
 def test_a_mixed_batch_keeps_every_good_token():
