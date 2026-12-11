@@ -263,6 +263,42 @@ def test_no_valid_targets_exits_two(stub_registry, capsys):
     assert code == 2
 
 
+@pytest.mark.parametrize(
+    "bad",
+    ["http://[::1", "https://host:99999", "https://", "localhost.", "app.localhost"],
+)
+def test_a_malformed_or_local_target_is_rejected_and_the_rest_still_scan(
+    stub_registry, capsys, bad
+):
+    """A bad URL used to raise out of main() and lose the whole batch."""
+    stub_registry(Noisy())
+    code, doc = run_cli(capsys, ["--modules", "noisy", "--targets", f"example.com,{bad}"])
+    assert code == 0
+    assert [f["target"] for f in doc["findings"]] == ["example.com"]
+    assert len(doc["rejected_targets"]) == 1
+    assert doc["rejected_targets"][0].startswith(repr(bad))
+
+
+@pytest.mark.parametrize("bad", ["http://[::1", "https://host:99999"])
+def test_strict_targets_refuses_a_malformed_url_with_exit_two(stub_registry, capsys, bad):
+    stub_registry(Noisy())
+    code, doc = run_cli(
+        capsys, ["--modules", "noisy", "--targets", f"example.com,{bad}", "--strict-targets"]
+    )
+    assert code == 2
+    assert doc is None
+
+
+@pytest.mark.parametrize("value", ["", "  ", ","])
+def test_an_empty_target_value_exits_two_with_a_reason(stub_registry, capsys, value):
+    stub_registry(Noisy())
+    code = cli.main(["--modules", "noisy", "--targets", value])
+    captured = capsys.readouterr()
+    assert code == 2
+    assert captured.out == ""
+    assert "no valid targets" in captured.err
+
+
 def test_unknown_module_exits_two_and_lists_what_exists(stub_registry, capsys):
     stub_registry(Noisy())
     code = cli.main(["--modules", "nope", "--targets", "example.com"])
