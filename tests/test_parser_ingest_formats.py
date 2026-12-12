@@ -173,6 +173,103 @@ def test_a_missing_csv_is_an_error_not_a_crash(tmp_path):
     assert len(result.errors) == 1
 
 
+# The CSV export writes ONE ROW PER CVE: a plugin citing three CVEs on one
+# host:port appears as three rows that differ only in the CVE column. The XML
+# export of the same scan carries one ReportItem with three <cve> elements.
+# Real export header order, as the scanner ships it.
+REAL_CSV_HEADER = (
+    "Plugin ID,CVE,CVSS v2.0 Base Score,Risk,Host,Protocol,Port,Name,Synopsis,"
+    "Description,Solution,See Also,Plugin Output"
+)
+MULTI_CVE = ("CVE-2023-0286", "CVE-2023-0215", "CVE-2022-4304")
+
+
+def _multi_cve_csv() -> str:
+    rows = [REAL_CSV_HEADER]
+    for port in ("443", "8443"):
+        for cve in MULTI_CVE:
+            rows.append(
+                f"171079,{cve},7.1,High,10.255.255.1,tcp,{port},"
+                "OpenSSL 1.1.1 < 1.1.1t Multiple Vulnerabilities,outdated library,"
+                "The remote service uses an outdated library.,Upgrade to 1.1.1t.,"
+                f"https://example.invalid/advisory,Installed version : 1.1.1k on {port}"
+            )
+    rows.append(
+        "11219,,,None,10.255.255.1,tcp,22,Port Scanner,open port,"
+        "Port 22 is open.,Filter the port.,,Port 22/tcp was found to be open"
+    )
+    return "\n".join(rows) + "\n"
+
+
+def _multi_cve_xml() -> str:
+    cves = "".join(f"<cve>{c}</cve>" for c in MULTI_CVE)
+    items = "".join(
+        f"""<ReportItem pluginID="171079" severity="3" port="{port}" protocol="tcp"
+            pluginName="OpenSSL 1.1.1 &lt; 1.1.1t Multiple Vulnerabilities">
+            {cves}<cvss_base_score>7.1</cvss_base_score>
+          </ReportItem>"""
+        for port in ("443", "8443")
+    )
+    items += """<ReportItem pluginID="11219" severity="0" port="22" protocol="tcp"
+        pluginName="Port Scanner"/>"""
+    return nessus_xml(items)
+
+
+def test_a_csv_export_with_one_row_per_cve_ingests_like_the_xml_export(tmp_path):
+    """Was: every CSV row became its own finding, so a plugin citing three CVEs
+    on one host:port was counted three times — while the XML upload of the SAME
+    scan counted it once. The client's totals depended on which export they
+    happened to upload."""
+    csv_result = NessusParser().parse(write(tmp_path, "multi.csv", _multi_cve_csv()))
+    xml_result = NessusParser().parse(write(tmp_path, "multi.nessus", _multi_cve_xml()))
+
+    assert csv_result.errors == [] and csv_result.warnings == []
+    assert csv_result.total_count == xml_result.total_count == 3
+
+    def by_port(result):
+        return {v.asset_port: v for v in result.vulnerabilities}
+
+    csv_findings, xml_findings = by_port(csv_result), by_port(xml_result)
+    assert set(csv_findings) == set(xml_findings) == {443, 8443, 22}
+    for port in (443, 8443):
+        assert csv_findings[port].cve_id == "CVE-2023-0286, CVE-2023-0215, CVE-2022-4304"
+        assert csv_findings[port].cve_id == xml_findings[port].cve_id
+        assert csv_findings[port].scanner_id == "171079"
+        assert csv_findings[port].evidence == f"Installed version : 1.1.1k on {port}"
+    assert csv_findings[22].cve_id == xml_findings[22].cve_id == ""
+
+    # Every physical row was still read; only the findings were merged.
+    assert csv_result.scan_metadata["rows_read"] == 7
+
+
+def test_merged_csv_rows_keep_the_highest_score_and_drop_repeated_cves(tmp_path):
+    body = "\n".join(
+        [
+            REAL_CSV_HEADER,
+            "1,CVE-2021-0001,5.0,High,10.0.0.1,tcp,443,Multi,s,d,fix,,out",
+            "1,CVE-2021-0002,9.3,High,10.0.0.1,tcp,443,Multi,s,d,fix,,out",
+            "1,CVE-2021-0001,5.0,High,10.0.0.1,tcp,443,Multi,s,d,fix,,out",
+        ]
+    )
+    result = NessusParser().parse(write(tmp_path, "dup.csv", body + "\n"))
+    assert result.total_count == 1
+    assert result.vulnerabilities[0].cve_id == "CVE-2021-0001, CVE-2021-0002"
+    assert result.vulnerabilities[0].cvss_score == 9.3
+
+
+def test_the_same_plugin_on_different_hosts_or_protocols_is_not_merged(tmp_path):
+    body = "\n".join(
+        [
+            REAL_CSV_HEADER,
+            "1,CVE-2021-0001,5.0,High,10.0.0.1,tcp,53,Multi,s,d,fix,,out",
+            "1,CVE-2021-0001,5.0,High,10.0.0.1,udp,53,Multi,s,d,fix,,out",
+            "1,CVE-2021-0001,5.0,High,10.0.0.2,tcp,53,Multi,s,d,fix,,out",
+        ]
+    )
+    result = NessusParser().parse(write(tmp_path, "hosts.csv", body + "\n"))
+    assert result.total_count == 3
+
+
 # ---------------------------------------------------------------------------
 # Vulnerability scan export — XML
 # ---------------------------------------------------------------------------

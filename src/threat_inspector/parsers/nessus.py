@@ -191,7 +191,13 @@ class NessusParser(BaseParser):
 
     def _parse_csv(self, file_path: Path) -> ParseResult:
         """Parse Nessus CSV export format."""
-        vulnerabilities = []
+        # Nessus writes ONE ROW PER CVE: a plugin citing six CVEs on one
+        # host:port is six rows differing only in the CVE column. Turning each
+        # row into a finding counted it six times, while the .nessus export of
+        # the same scan (one ReportItem, six <cve>) counted it once — so the
+        # client's totals depended on which export they uploaded. Rows are
+        # merged per (plugin, host, protocol, port), in first-seen order.
+        merged: dict[tuple[str, ...], ParsedVulnerability] = {}
         metadata: dict[str, Any] = {"source_file": str(file_path), "format": "csv"}
         columns: list[str] = []
         rows_read = 0
@@ -222,12 +228,14 @@ class NessusParser(BaseParser):
                     try:
                         vuln = self._parse_csv_row(row)
                         if vuln:
-                            vulnerabilities.append(vuln)
+                            self._merge_csv_finding(merged, vuln)
                     except Exception as e:
                         self.add_warning(f"Error parsing CSV row: {e}")
 
         except Exception as e:
             self.add_error(f"Failed to parse Nessus CSV: {e}")
+
+        vulnerabilities = list(merged.values())
 
         metadata["columns"] = columns
         metadata["rows_read"] = rows_read
@@ -250,6 +258,35 @@ class NessusParser(BaseParser):
             errors=self.errors,
             warnings=self.warnings,
         )
+
+    @staticmethod
+    def _merge_csv_finding(
+        merged: dict[tuple[str, ...], ParsedVulnerability], vuln: ParsedVulnerability
+    ) -> None:
+        """Fold one CSV row's finding into the finding for its plugin/host/port.
+
+        The first row's fields are kept; later rows contribute their CVEs (in
+        the XML path's format: ", "-joined, first-seen order, no repeats) and
+        their score if it is higher.
+        """
+        row = vuln.raw_data
+        key = (
+            vuln.scanner_id or vuln.title,
+            vuln.asset_name,
+            vuln.asset_ip,
+            (row.get("Protocol") or row.get("protocol") or "").strip().lower(),
+            (row.get("Port") or row.get("port") or "").strip(),
+        )
+        existing = merged.setdefault(key, vuln)
+
+        cves = [c.strip() for c in existing.cve_id.split(",") if c.strip()]
+        if existing is not vuln:
+            cves += [c.strip() for c in vuln.cve_id.split(",") if c.strip()]
+            if vuln.cvss_score is not None and (
+                existing.cvss_score is None or vuln.cvss_score > existing.cvss_score
+            ):
+                existing.cvss_score = vuln.cvss_score
+        existing.cve_id = ", ".join(dict.fromkeys(cves))
 
     def _parse_csv_row(self, row: dict) -> ParsedVulnerability | None:
         """Parse a single row from Nessus CSV."""
