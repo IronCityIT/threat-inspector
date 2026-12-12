@@ -10,6 +10,8 @@ from pathlib import Path
 
 from .base import BaseParser, ParsedVulnerability, ParseResult
 
+_CVE_ID = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
+
 
 def _as_cvss(raw: object) -> float | None:
     """Coerce a script table's CVSS cell to a float.
@@ -118,30 +120,54 @@ class NmapParser(BaseParser):
                 # Look for CVEs in script output
                 cves = re.findall(r"CVE-\d{4}-\d+", script_output, re.IGNORECASE)
 
-                # Parse vulnerability tables
+                # Parse vulnerability tables. `.//table` also returns the
+                # metadata tables nested inside a vuln (ids, refs, description,
+                # dates/disclosure) and the per-CPE wrapper vulners emits, so
+                # only per-vuln tables are kept — see _is_vuln_table.
                 for table in script.findall(".//table"):
                     vuln_data = self._parse_vuln_table(table)
-                    if vuln_data:
-                        vuln = ParsedVulnerability(
-                            title=vuln_data.get("title", f"{script_id} finding"),
-                            severity=self._determine_severity(vuln_data),
-                            description=vuln_data.get("description", script_output[:500]),
-                            asset_name=hostname or host_ip,
-                            asset_ip=host_ip,
-                            asset_port=int(port_id) if port_id.isdigit() else None,
-                            cve_id=vuln_data.get("cve", cves[0] if cves else ""),
-                            cvss_score=_as_cvss(vuln_data.get("cvss")),
-                            scanner_id=script_id,
-                            solution=vuln_data.get("solution", ""),
-                            raw_data={
-                                "service": service_name,
-                                "product": service_product,
-                                "version": service_version,
-                                "protocol": protocol,
-                                "script_output": script_output[:1000],
-                            },
-                        )
-                        vulnerabilities.append(vuln)
+                    if not self._is_vuln_table(vuln_data):
+                        continue
+                    if "state" in vuln_data and not self._state_is_vulnerable(vuln_data["state"]):
+                        continue
+
+                    raw_data = {
+                        "service": service_name,
+                        "product": service_product,
+                        "version": service_version,
+                        "protocol": protocol,
+                        "script_output": script_output[:1000],
+                    }
+                    if "state" in vuln_data:
+                        raw_data["state"] = vuln_data["state"]
+
+                    if "id" in vuln_data and "title" not in vuln_data:
+                        # vulners row: its own id is the only identifier it has.
+                        # Never fall back to the script-wide first CVE — that is
+                        # how every row used to show up as the same CVE.
+                        row_id = vuln_data["id"]
+                        cve_id = row_id.upper() if _CVE_ID.fullmatch(row_id) else ""
+                        title = self._row_title(row_id, service_product, service_version)
+                    else:
+                        cve_id = vuln_data.get("cve") or self._ids_table_cve(table)
+                        if not cve_id:
+                            cve_id = cves[0] if cves else ""
+                        title = vuln_data.get("title", f"{script_id} finding")
+
+                    vuln = ParsedVulnerability(
+                        title=title,
+                        severity=self._determine_severity(vuln_data),
+                        description=vuln_data.get("description", script_output[:500]),
+                        asset_name=hostname or host_ip,
+                        asset_ip=host_ip,
+                        asset_port=int(port_id) if port_id.isdigit() else None,
+                        cve_id=cve_id,
+                        cvss_score=_as_cvss(vuln_data.get("cvss")),
+                        scanner_id=script_id,
+                        solution=vuln_data.get("solution", ""),
+                        raw_data=raw_data,
+                    )
+                    vulnerabilities.append(vuln)
 
                 # If no tables but script has vulnerability output
                 if not script.findall(".//table") and self._is_vuln_script(script_id):
@@ -173,6 +199,55 @@ class NmapParser(BaseParser):
             if key and value:
                 data[key.lower()] = value
         return data
+
+    @staticmethod
+    def _is_vuln_table(vuln_data: dict) -> bool:
+        """True only for a direct per-vulnerability table.
+
+        The vulns library writes each vuln as a table with `title` and `state`
+        elems; vulners writes one row table per vuln with an `id` elem. Anything
+        else (dates/disclosure year-month-day, scores, the vulners per-CPE
+        wrapper) is metadata and must not become a finding.
+        """
+        return "state" in vuln_data or "title" in vuln_data or "id" in vuln_data
+
+    @staticmethod
+    def _state_is_vulnerable(state: str) -> bool:
+        """Whether a vulns-library `state` reports the host as vulnerable.
+
+        States: VULNERABLE, VULNERABLE (DoS), VULNERABLE (Exploitable),
+        LIKELY VULNERABLE, NOT VULNERABLE, UNKNOWN (unable to test).
+
+        NOT VULNERABLE contains the word, so it is excluded explicitly. UNKNOWN
+        means the check could not run, which is not evidence of a vulnerability.
+
+        LIKELY VULNERABLE is kept on purpose: the scanner uses it when a check
+        points at the flaw but stops short of confirming it (often a version
+        match). Dropping it would hide a probable issue from the client; it is
+        reported, and the state is carried in raw_data["state"] so it can be
+        told apart from a confirmed one.
+        """
+        upper = state.upper()
+        return "VULNERABLE" in upper and "NOT VULNERABLE" not in upper
+
+    @staticmethod
+    def _ids_table_cve(table: ET.Element) -> str:
+        """First CVE in a vuln table's own `ids` table (`<elem>CVE:CVE-…</elem>`)."""
+        for elem in table.findall("table[@key='ids']/elem"):
+            match = _CVE_ID.search(elem.text or "")
+            if match:
+                return match.group(0).upper()
+        return ""
+
+    @staticmethod
+    def _row_title(row_id: str, product: str, version: str) -> str:
+        """Client-facing title for a vulners row; names the row's own id."""
+        software = f"{product} {version}".strip()
+        return (
+            f"Known vulnerability {row_id} in {software}"
+            if software
+            else f"Known vulnerability {row_id}"
+        )
 
     def _is_vuln_script(self, script_id: str) -> bool:
         """Check if script is a vulnerability detection script."""
