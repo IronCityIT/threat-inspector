@@ -1140,3 +1140,87 @@ see it.
 - Also covered: no row for any non-success status; an unknown severity is never echoed; a malformed
   record still renders the scan row; an expanded long answer causes no page overflow at 375px.
 - `node --check` passes.
+
+---
+
+# HALTED — CI does not run on pull requests, and a workflow file cannot fix it (2026-12-14)
+
+**Task:** find out why no PR since 2026-09-24 has had a `CI` run, and fix the trigger or job
+definition in `.github/workflows/ci.yml`.
+**Outcome:** no workflow change was made. The cause is not in any file in this repo. It is a
+repository- or org-level Actions state that only an admin can see and change. "Fixing" `ci.yml`
+would change nothing, and any test written against it would pass before and after.
+
+## Evidence (all gathered 2026-12-14)
+
+**1. The trigger in `ci.yml` is not the cause.**
+- `main` is still `959b521` (#47). The `on:` block is a bare `pull_request:` with no `branches`,
+  `paths`, `paths-ignore` or `types` filter. It also has `push: [main]` and `workflow_dispatch`.
+- There is no `concurrency:` and no job-level `if:`.
+- Every job is on `runs-on: ubuntu-latest`, which is GitHub-hosted.
+- The same file produced PR runs on 2026-09-24, for example 36007763651 on
+  `feat/threat-inspector-consensus-ui`.
+
+**2. The open PRs give the trigger nothing to filter out.**
+- All 16 open PRs (#48 to #63, opened 2026-11-23 to 2026-12-12) have a `refs/pull/N/merge` ref, so
+  none has a merge conflict. A conflict is the one per-PR reason GitHub skips `pull_request` runs.
+- 13 of the 16 merge commits contain a `ci.yml` identical to `main`. Only #48, #54 and #56 change it,
+  and those changes are SHA pins only.
+- None of the head commits carries `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]` or
+  `skip-checks: true`.
+- All are same-repo branches with the same author as #47, which ran. So this is not fork approval.
+- `gh run list --status action_required` and `--status waiting` both return nothing.
+
+**3. Runs that GitHub does create in this repo never get a job.**
+- Runs 41468946700 (Scan), 41469667776 (TLS/SSL Grade) and 41469674734 (Port Scan) were
+  `workflow_dispatch` runs on 2026-11-02 on `main` `959b521`. All three have been `queued` for
+  998 hours.
+- `gh run view --json jobs` on 41469674734 returns `"jobs":[]`. GitHub created the run record and
+  never evaluated a job.
+- This is **not** a self-hosted runner problem. Every job on `main` is `ubuntu-latest`, so open PR
+  #60 (a test against self-hosted labels) would not release them.
+- It is not concurrency either. The three runs are in three different groups (`scan-*`,
+  `tls-grade-*`, `port-scan-*`), and no run is in progress to hold any of them.
+
+**4. The weekly schedule also stopped.**
+- `scan.yml`'s weekly schedule last ran on 2026-10-12 (38276811980). Nothing was created on
+  2026-10-19.
+- That is not the 60-day inactivity auto-disable. The last push to `main` was 2026-09-24, so that
+  would not have hit until about 2026-11-23.
+- 2026-10-12 to 2026-10-18 is the same window in which schedules stopped on the org's private repos
+  (Nov 22 known blocker).
+
+**5. Actions works for public repos in this org.**
+- Both repos answer an anonymous `git ls-remote`, so both are public.
+- ICIT-DNSGuard is public too, and its `CI` ran on PRs on 2026-12-06, 2026-12-07 and 2026-12-12, all
+  succeeding. So GitHub and the org's hosted runners work. Whatever stopped this repo applies to
+  **this repository only**.
+
+## What Bill must check and change (repo admin / org owner, in this order)
+
+1. **github.com/IronCityIT/threat-inspector/settings/actions → "Actions permissions".**
+   It must be "Allow all actions and reusable workflows", or the org's allow-list. It must not be
+   "Disable actions". Also look for a banner at the top of that page or the Actions tab saying
+   GitHub has disabled Actions for this repository. If that banner is there, only GitHub Support
+   can lift it.
+2. **Org: github.com/organizations/IronCityIT/settings/actions → "Policies".**
+   If it is set to "Allow for selected repositories", check that `threat-inspector` is on the
+   list. ICIT-DNSGuard evidently is. If the list was narrowed around 2026-10-12 in response to
+   the private-repo billing problem, this repo may have been dropped with the private ones.
+3. Once Actions is allowed again, cancel the three stuck runs above (41468946700, 41469667776,
+   41469674734). They were dispatched against a 2026-11-02 state and would otherwise start
+   scanning when Actions comes back.
+   Then re-trigger CI on an open PR (a push to its branch, or close and reopen it).
+
+## How to confirm it is fixed
+
+`gh run list -R IronCityIT/threat-inspector --workflow CI --event pull_request` shows a run newer
+than 2026-09-24. No code change is needed for this, so the first such run can come from any of
+PRs #48 to #63.
+
+## Resume criteria
+
+If CI still creates no PR run after (1) and (2) are confirmed correct, re-open this. Next, capture
+the repo's Actions permissions JSON (`gh api repos/IronCityIT/threat-inspector/actions/permissions`)
+and the org's selected-repository list. The investigating worker's tool scope could not read
+either.
