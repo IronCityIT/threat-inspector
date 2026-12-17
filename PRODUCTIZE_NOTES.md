@@ -1140,3 +1140,77 @@ see it.
 - Also covered: no row for any non-success status; an unknown severity is never echoed; a malformed
   record still renders the scan row; an expanded long answer causes no page overflow at 375px.
 - `node --check` passes.
+
+---
+
+# HALT: Store Results cannot be moved to the NAS ingest yet (2026-12-17)
+
+**Task:** stop the weekly `scan.yml` from failing at **Store Results → POST to
+storeScanResults** by sending its payload to the Threat Inspector NAS ingest instead of the
+retired Cloud Function (Firebase/Firestore/GCP retired fleet-wide, 2026-11-02).
+
+**Failure confirmed:** `gh run view 38276811980` (2026-10-12, schedule). The other runs
+show the same pattern: 37332787306 (10-05) and 36438468918 (09-28). Modular Scan, Prepare
+findings and AI Consensus pass. Store Results fails with
+`INGEST_TOKEN is not set — storeScanResults will reject this call.`
+No scheduled run has started since 10-12. Dispatch run 41468946700 (2026-11-02) is still
+`queued`, which matches the known Actions blocker.
+
+**Why halted:** the task's halt condition applies. I read `IronCityIT/ICIT-Infrastructure`
+`origin/main` @ 686f8e6, covering `ARCHITECTURE.md`, `SECRETS-INVENTORY.md`,
+`hosts/qnap-nas-01/*` and `receipts/DEVOPS-FTE-RUN-2026110{3,4}*.md`. It defines **no
+Threat Inspector ingest endpoint and no ingest-token secret name**. What is there:
+- `ARCHITECTURE.md` says threat-inspector "follows the DNS Guard pattern once proven". The
+  DNS Guard pilot itself has not cut over: `dns-analysis.yml` on its `main` still POSTs to
+  `storeScanResults`.
+- The 2026-11-04 receipt says DB `threatinspector` and its app user exist, with creds in
+  `/root/.icit-creds/mariadb-threatinspector`. It marks "Threat Inspector cutover" as
+  **BLOCKED (CF token)**: no tunnel hostname, no Access app, no ingest container.
+- `hosts/qnap-nas-01/config/icit-mariadb-dump.sh` dumps only `ironcity_security`.
+- The only NAS `/ingest` is the legacy `api.ironcityit.com` (shared key, no tenant scoping).
+  The architecture says explicitly that it is not the target ingest.
+
+Pointing the workflow at a guessed URL or token name would replace one guaranteed failure
+with another, and would set an unagreed contract. **Nothing in the workflow was changed.**
+`storeScanResults` references remain until the items below exist.
+
+**What Bill needs to create** (record each in ICIT-Infrastructure so the repo change can
+wire to it):
+1. **Endpoint:** a Threat Inspector ingest service on qnap-nas-01, published through the
+   Cloudflare tunnel. Suggested, following the DNS Guard plan, is
+   `https://threatinspector.ironcityit.com/ingest`. It must:
+   - accept `POST` with `Content-Type: application/json`;
+   - authenticate with `Authorization: Bearer <token>`, the same header the current step
+     sends;
+   - require `client_id` and return 2xx on success;
+   - accept the body `tools/build_store_payload.py` already produces: `product_id`,
+     `scan_type`, `scan_id`, `client_id`, `client_name`, `target`, `status`, `findings`,
+     `consensus`, `timestamp`.
+
+   This needs the Cloudflare API token, which is the same wall as the 11-04 receipt.
+2. **DB:** `threatinspector` with its least-privilege `*_app` user already exists. It still
+   needs a scans/findings schema where every row carries `client_id`. The legacy
+   `threat_inspector` DB is still unreconciled.
+3. **Secret name:** one per-product ingest token. Suggested name:
+   `THREAT_INSPECTOR_INGEST_TOKEN`. Store it as a threat-inspector repo Actions secret and in
+   the ingest container. It is not on the global approved-secrets list, so it needs Bill's
+   sign-off and an entry in `SECRETS-INVENTORY.md`. Also put the URL in a named secret or
+   variable, e.g. `THREAT_INSPECTOR_INGEST_URL`, or commit it once the endpoint is final.
+   Runners get the token only, never DB credentials.
+4. **Dump-script entry:** in `hosts/qnap-nas-01/config/icit-mariadb-dump.sh`, set
+   `DBS="ironcity_security threatinspector"`. Grant the dump login `SELECT, SHOW VIEW,
+   TRIGGER, EVENT, LOCK TABLES` on `threatinspector`. Today that login is the ironcity-api
+   user, which can see only `ironcity_security`. Do this before the DB holds real data.
+
+**Resume plan, once 1–4 exist:**
+- Move the POST step in `_consensus-store.yml` into `tools/post_ingest.py`.
+- The token comes from `secrets.<NAME>` only. Any non-2xx fails the job and prints the
+  status code only, never the token, response headers or body.
+- Keep the "Validate payload JSON" gate.
+- Add pytest tests against a local `http.server` stub covering:
+  - URL, method and Bearer header shape;
+  - `client_id` present in the body;
+  - 401 and 500 fail the job;
+  - the token never appears in output.
+- Repoint `_report-failure.yml` the same way.
+- Remove the remaining `storeScanResults` and Firebase references from the workflows.
