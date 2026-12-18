@@ -1,0 +1,58 @@
+{
+  "_comment": "Snapshot of the workflow_call contract of IronCityIT/consensus-engine .github/workflows/analyze.yml. Names, types and defaults only - no secret values. Checked by tests/test_consensus_contract.py. Do not edit by hand: re-read analyze.yml on main, regenerate, update source.commit, run pytest.",
+  "source": {
+    "repo": "IronCityIT/consensus-engine",
+    "path": ".github/workflows/analyze.yml",
+    "ref": "main",
+    "commit": "0a293eebf21922e7c98b022e25508e6977ce7ff3"
+  },
+  "inputs": {
+    "findings_json": {
+      "type": "string",
+      "required": false,
+      "default": ""
+    },
+    "product": {
+      "type": "string",
+      "required": false,
+      "default": "generic"
+    },
+    "client_id": {
+      "type": "string",
+      "required": false,
+      "default": "default"
+    },
+    "scan_id": {
+      "type": "string",
+      "required": false,
+      "default": ""
+    },
+    "api_url": {
+      "type": "string",
+      "required": false,
+      "default": "https://api.ironcityit.com/ingest"
+    },
+    "post_to_api": {
+      "type": "boolean",
+      "required": false,
+      "default": false
+    }
+  },
+  "secrets": {
+    "GROQ_API_KEY": {
+      "required": false
+    },
+    "OPENROUTER_API_KEY": {
+      "required": false
+    },
+    "GEMINI_API_KEY": {
+      "required": false
+    },
+    "IRONCITY_API_KEY": {
+      "required": false
+    }
+  },
+  "outputs": [
+    "consensus_b64"
+  ]
+}
