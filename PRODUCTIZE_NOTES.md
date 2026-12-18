@@ -1140,3 +1140,64 @@ see it.
 - Also covered: no row for any non-success status; an unknown severity is never echoed; a malformed
   record still renders the scan row; an expanded long answer causes no page overflow at 375px.
 - `node --check` passes.
+
+---
+
+# HALTED — NAS ingest repoint: ICIT-Infrastructure defines no Threat Inspector ingest (2026-12-18)
+
+**Task.** Repoint `_consensus-store.yml` (Store Results) and `_report-failure.yml` (Report Failure)
+from the retired `storeScanResults` Cloud Function to Threat Inspector's NAS ingest on qnap-nas-01.
+Firebase, Firestore and GCP were retired on 2026-11-02 (`/root/work/CLAUDE.md` §1).
+
+**Evidence of the failure.** Scheduled runs 36438468918 (Sep 28), 37332787306 (Oct 5) and
+38276811980 (Oct 12) each pass Modular Scan, Prepare findings and AI Consensus Analysis. Each then
+fails at **Store Results → POST to storeScanResults** with
+`INGEST_TOKEN is not set — storeScanResults will reject this call.` In those runs, Report Failure
+logs `INGEST_TOKEN not set — cannot report failure to the dashboard` and exits 0. I re-checked
+38276811980 with `gh run view` on 2026-12-18.
+
+**Why no workflow was changed.** The task says to make no change unless ICIT-Infrastructure defines a
+Threat Inspector ingest. On `ICIT-Infrastructure@686f8e6` (main, 2026-12-16) it defines none:
+
+- `ARCHITECTURE.md` lists threat-inspector as "Firestore — follows the DNS Guard pattern once proven".
+- The Cloudflare tunnel ingress table in `hosts/qnap-nas-01/SERVICES.md` has no Threat Inspector
+  hostname. The only ingest it publishes is `api.ironcityit.com/ingest`, the legacy `ironcity-api`.
+  `ARCHITECTURE.md` says that endpoint is "not the target ingest": it uses one shared key, has no
+  tenant scoping, and 404s for any scan not created there first.
+- `receipts/DEVOPS-FTE-RUN-20261104*.md` records the "Threat Inspector cutover" as
+  **BLOCKED (CF token)**. The DB `threatinspector` and its user `threatinspector_app` are ready. There
+  is no ingest container, no tunnel hostname and no Access policy. DNS Guard, the pilot that must
+  finish first, is also blocked.
+- `SECRETS-INVENTORY.md` names no per-product ingest-token secret for threat-inspector.
+- `hosts/qnap-nas-01/config/icit-mariadb-dump.sh` has `DBS="ironcity_security"`, so `threatinspector`
+  is not yet in the nightly dump.
+
+If the workflows pointed at a URL that does not exist, every scan would still fail, now at a guessed
+endpoint. A secret name I chose myself would not match whatever the ingest ends up checking. So the
+workflows still target `storeScanResults`, and the fail-loud checks are unchanged.
+
+**What Bill needs to provide (in ICIT-Infrastructure first, then this repo can be repointed):**
+
+1. **Ingest service on qnap-nas-01** for Threat Inspector, writing to MariaDB `threatinspector` as
+   `threatinspector_app`. Its DB credentials stay in the container and in
+   `/root/.icit-creds/mariadb-threatinspector`, never on a runner. It needs to document the route,
+   the payload shape (the current `tools/build_store_payload.py` output carries `client_id`) and
+   the auth header.
+2. **Cloudflare tunnel hostname + Access policy** for that ingest. This needs a Cloudflare API
+   token with tunnel edit, which is the same wall that blocks DNS Guard.
+3. **Per-product ingest token secret name**, documented in `SECRETS-INVENTORY.md`. The suggested
+   name is `TI_INGEST_TOKEN`; it is not created and has no value. Set it on `IronCityIT/threat-inspector`
+   and on the ingest container. Bill also needs to decide whether the URL lives in a repo variable
+   (suggested `TI_INGEST_URL`) or in a constant in ICIT-Infrastructure.
+4. **`threatinspector` added to `DBS`** in `icit-mariadb-dump.sh`, before it holds real data.
+
+**Then do this repo's change (one PR):**
+
+- Repoint both POST steps.
+- Keep `client_id` and the fail-loud token check in the store step.
+- In Report Failure, decide whether a missing token should fail instead of warning and exiting 0.
+- Add a pytest test that fails if any workflow targets `storeScanResults`, firebase, firestore or
+  `cloudfunctions.net`. That test also covers `deploy-functions.yml` and the `ci.yml` emulator
+  job, so retiring those is part of the same cutover.
+
+**Separate open item.** The runs from Nov 2 that are still queued were not touched.
